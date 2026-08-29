@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.08.12}"
+VERSION="${1:-2026.08.29}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -44,6 +44,13 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- Fix: upgrading over a running install silently kept the previous version's
+  files. Unraid's file installer only writes a target that does not already
+  exist, so only brand-new files landed and everything else stayed on the old
+  version until the next reboot. The payload directory is now cleared before the
+  files are written. User settings on the flash are untouched.
+
+##2026.08.12
 - Renamed to Unraid Docker Page Speedup, in the plugin, the README and the App
   Store listing. Same plugin, same settings, nothing else changes.
 
@@ -69,6 +76,13 @@ cat <<XMLHEAD
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
+# Unraid's <FILE Name> installer only writes a target that does not already
+# exist, so upgrading over a running install would silently keep the previous
+# version's payload and only add genuinely new files. Clear the payload
+# directory first so the FILE entries below always write current copies. Only
+# plugin code lives here; user settings are on the flash under
+# /boot/config/plugins/$NAME and are untouched.
+rm -rf /usr/local/emhttp/plugins/$NAME
 mkdir -p /usr/local/emhttp/plugins/$NAME
 ]]>
 </INLINE>

@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "docker.page.speedup">
 <!ENTITY author  "ghzgod">
-<!ENTITY version "2026.08.12">
+<!ENTITY version "2026.08.29">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
 <!ENTITY plugin  "https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.page.speedup.plg">
 <!ENTITY support "https://github.com/ghzgod/unraid-docker-page-speedup">
@@ -10,6 +10,13 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="6.12" icon="bolt" support="&support;">
 
 <CHANGES>
+##2026.08.29
+- Fix: upgrading over a running install silently kept the previous version's
+  files. Unraid's file installer only writes a target that does not already
+  exist, so only brand-new files landed and everything else stayed on the old
+  version until the next reboot. The payload directory is now cleared before the
+  files are written. User settings on the flash are untouched.
+
 ##2026.08.12
 - Renamed to Unraid Docker Page Speedup, in the plugin, the README and the App
   Store listing. Same plugin, same settings, nothing else changes.
@@ -36,6 +43,13 @@
 <FILE Run="/bin/bash">
 <INLINE>
 <![CDATA[
+# Unraid's <FILE Name> installer only writes a target that does not already
+# exist, so upgrading over a running install would silently keep the previous
+# version's payload and only add genuinely new files. Clear the payload
+# directory first so the FILE entries below always write current copies. Only
+# plugin code lives here; user settings are on the flash under
+# /boot/config/plugins/docker.page.speedup and are untouched.
+rm -rf /usr/local/emhttp/plugins/docker.page.speedup
 mkdir -p /usr/local/emhttp/plugins/docker.page.speedup
 ]]>
 </INLINE>
