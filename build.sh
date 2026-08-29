@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.08.12}"
+VERSION="${1:-2026.08.29}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -15,7 +15,7 @@ PLUGIN_URL="https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/
 SUPPORT_URL="https://github.com/ghzgod/unraid-docker-page-speedup"
 
 # --- payload files installed to /usr/local/emhttp/plugins/<name>/ ----------
-FILES=(dockerclient_speedup.py apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
+FILES=(dockerclient_speedup.py docker_search.js apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
 
 # guard: CDATA cannot contain ]]>
 for f in "${FILES[@]}"; do
@@ -44,6 +44,13 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- New: a search box above the container list on the Docker page, which narrows the
+  list as you type. It matches the first column of each row (name, state, container
+  ID, base image, author) and several words narrow further; Escape clears it.
+  Toggle it in the settings page. It adds one script tag to the stock
+  DockerContainers.page, and is reverted on uninstall like the other patches.
+
+##2026.08.12
 - Renamed to Unraid Docker Page Speedup, in the plugin, the README and the App
   Store listing. Same plugin, same settings, nothing else changes.
 
@@ -113,6 +120,13 @@ rm -rf /boot/config/plugins/docker.page.speedup
 </PLUGIN>
 POSTINSTALL
 } > "$OUT"
+
+# The plugin manager parses the .plg as XML, so a malformed one fails to install.
+if command -v xmllint >/dev/null 2>&1; then
+  xmllint --noout "$OUT" || { echo "ERROR: $OUT is not well-formed XML. Refusing to ship it." >&2; rm -f "$OUT"; exit 1; }
+else
+  echo "WARNING: xmllint not found, skipping XML well-formedness check" >&2
+fi
 
 # Hard gate, not a promise: this artifact is published to a public repo, so it
 # must never carry a credential or anything identifying the machine it was built on.

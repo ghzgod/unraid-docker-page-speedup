@@ -14,13 +14,17 @@ DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
 DCBAK="$DC.dpspeedup.orig"
 DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load"
 DLBAK="$DL.dpspeedup.orig"
+DP="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page"
+DPBAK="$DP.dpspeedup.orig"
 
 # --- read config (fall back to sane defaults) ------------------------------
 TEMPLATE_CACHE=1
 STATS_INTERVAL=5
+SEARCH_BAR=1
 if [ -f "$CFG" ]; then
   v=$(grep -E '^TEMPLATE_CACHE=' "$CFG" | head -1 | cut -d'"' -f2); [ -n "$v" ] && TEMPLATE_CACHE="$v"
   v=$(grep -E '^STATS_INTERVAL='  "$CFG" | head -1 | cut -d'"' -f2); [ -n "$v" ] && STATS_INTERVAL="$v"
+  v=$(grep -E '^SEARCH_BAR='      "$CFG" | head -1 | cut -d'"' -f2); [ -n "$v" ] && SEARCH_BAR="$v"
 fi
 case "$STATS_INTERVAL" in ''|*[!0-9]*) STATS_INTERVAL=5;; esac
 [ "$STATS_INTERVAL" -lt 1 ]  && STATS_INTERVAL=1
@@ -66,6 +70,42 @@ if [ -f "$DL" ]; then
     [ "$p" = "$$" ] && continue
     case "$(readlink -f /proc/$p/exe 2>/dev/null)" in */php*) kill "$p" 2>/dev/null;; esac
   done
+fi
+
+# --- 3) DockerContainers.page search box (narrow the container list) --------
+# A pure addition: one <script src> line pointing at our own docker_search.js, so
+# the stock page keeps all of its own behaviour, all of the filtering logic lives
+# in our file, and reverting is a plain file restore.
+DPANCHOR="autov('/plugins/dynamix.docker.manager/javascript/docker.js')"
+DPMARK="docker.page.speedup/docker_search.js"
+if [ -f "$DP" ]; then
+  if [ "$SEARCH_BAR" = "1" ]; then
+    if ! grep -qF "$DPMARK" "$DP"; then
+      if grep -qF "$DPANCHOR" "$DP"; then
+        cp -f "$DP" "$DPBAK"
+        awk -v ins="<script src=\"<?autov('/plugins/docker.page.speedup/docker_search.js')?>\"></script>" \
+            -v anchor="$DPANCHOR" \
+            '{print} !done && index($0,anchor) {print ins; done=1}' "$DPBAK" > "$DP.dpstmp"
+        # the patch adds exactly one line and nothing else; anything but that is a bug
+        if [ "$(grep -cF "$DPMARK" "$DP.dpstmp")" = "1" ] && \
+           [ "$(wc -l < "$DP.dpstmp")" -eq "$(( $(wc -l < "$DPBAK") + 1 ))" ]; then
+          cat "$DP.dpstmp" > "$DP"
+          logger -t "$TAG" "search box ON"
+        else
+          rm -f "$DPBAK"
+          logger -t "$TAG" "search box patch produced an unexpected file, left DockerContainers.page stock"
+        fi
+        rm -f "$DP.dpstmp"
+      else
+        logger -t "$TAG" "search box: anchor not found, left DockerContainers.page untouched"
+      fi
+    fi
+  else
+    if grep -qF "$DPMARK" "$DP" && [ -f "$DPBAK" ]; then
+      cp -f "$DPBAK" "$DP"; rm -f "$DPBAK"
+      logger -t "$TAG" "search box OFF, restored stock DockerContainers.page"
+    fi
+  fi
 fi
 
 # Boot hardening. Unraid installs plugins very early: on this build the boot-time

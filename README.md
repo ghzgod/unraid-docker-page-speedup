@@ -1,10 +1,10 @@
 # Unraid Docker Page Speedup
 
-An Unraid plugin that makes the **Docker** page load dramatically faster **and**
-reduces its CPU/GPU load on systems with many containers, with a settings page
-to tune both.
+An Unraid plugin that makes the **Docker** page load dramatically faster,
+reduces its CPU/GPU load on systems with many containers, and adds a search box
+to narrow the container list, with a settings page to tune all three.
 
-## Two optimizations
+## What it does
 
 ### 1. Page-load speedup (template caching)
 
@@ -38,6 +38,18 @@ the whole table each second, which is heavy on CPU and on the client GPU. The pl
 you throttle that interval (default **5 s**), sharply cutting the load. Setting it
 to `1` is the Unraid stock behaviour.
 
+### 3. Container search box
+
+With a long container list, finding one container means scrolling. The plugin adds
+a search box to the Docker page header, right of the page title, that narrows the list
+as you type, filtering the rows already in the page (no extra requests, no change to
+how the list is built or refreshed). It shows how many containers match.
+
+It matches the first column of each row, so a container's **name**, its **state**
+(`started`, `stopped`), its **container ID**, its **base image** or its **author**
+all work. Several words narrow further: `plex stopped` matches rows containing both.
+`Escape` clears it.
+
 ## Settings
 
 **Settings → Utilities → Unraid Docker Page Speedup** (or click the plugin's bolt icon on
@@ -45,6 +57,7 @@ the Plugins page):
 
 - **Page-load speedup**: Enabled / Disabled (Disabled restores the stock file).
 - **Docker stats refresh interval**: 1 (stock) / 2 / 3 / 5 / 10 / 15 seconds.
+- **Docker page search box**: Enabled / Disabled.
 
 Config persists at `/boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg`.
 
@@ -58,14 +71,17 @@ Config persists at `/boot/config/plugins/docker.page.speedup/docker.page.speedup
   live files match; never double-patches.
 - **Anchor-guarded**. The `DockerClient.php` patch only edits if all four exact
   code anchors match, so on any Unraid build whose code differs it does nothing
-  (verified: it aborts and leaves the file byte-for-byte untouched).
+  (verified: it aborts and leaves the file byte-for-byte untouched). The search-box
+  patch likewise needs its one anchor, adds exactly one `<script src>` line, and
+  discards the result if the patched file is anything but the original plus that line.
 - **Verified**. Runs `php -l` after patching and **auto-rolls-back** to stock on
   any parse error.
 - **Reversible**. A stock backup of each file is kept; uninstall restores both,
   and a reboot restores stock regardless. Logs to syslog tag `docker-page-speedup`.
 
 > Note: there is no official Unraid hook to change these functions, so the plugin
-> patches two stock webGUI files (`DockerClient.php`, `nchan/docker_load`) in place.
+> patches three stock webGUI files (`DockerClient.php`, `nchan/docker_load`,
+> `DockerContainers.page`) in place.
 > This is inherently invasive by necessity, but done with the safeguards above.
 
 Verified on **Unraid 7.2.3 → 7.3.2**.
@@ -80,8 +96,8 @@ https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.
 
 ## Uninstall
 
-Remove it from the **Plugins** page. That restores stock `DockerClient.php` and
-`docker_load`.
+Remove it from the **Plugins** page. That restores stock `DockerClient.php`,
+`docker_load` and `DockerContainers.page`.
 
 ## Build
 

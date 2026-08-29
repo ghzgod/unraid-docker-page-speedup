@@ -7,6 +7,7 @@ Title="Unraid Docker Page Speedup"
 $cfg = $docker_page_speedup_cfg ?? [];
 $tc  = $cfg['TEMPLATE_CACHE'] ?? '1';
 $si  = $cfg['STATS_INTERVAL'] ?? '5';
+$sb  = $cfg['SEARCH_BAR'] ?? '1';
 ?>
 
 <form markdown="1" name="docker_page_speedup" method="POST" action="/update.php" target="progressFrame">
@@ -37,6 +38,17 @@ _Docker stats refresh interval_:
 > 1-second refresh runs `docker stats` on every container each second and repaints
 > the whole table, which is heavy on CPU and on the browser's GPU while the page is open.
 > A higher interval sharply cuts that load. Takes effect on the next Docker page load.
+
+_Docker page search box_:
+: <select name="SEARCH_BAR" size="1">
+  <?=mk_option($sb, "1", "Enabled");?>
+  <?=mk_option($sb, "0", "Disabled");?>
+  </select>
+
+> Adds a search box to the Docker page header that narrows the container list as
+> you type. It matches the first column of each row, so a container's name,
+> its state, its container ID, its base image or its author all work, and several
+> words narrow further. Press Escape to clear. Reload the Docker page after changing this.
 
 &nbsp;
 : <input type="submit" name="#apply" value="Apply"><input type="button" value="Done" onclick="done()">
