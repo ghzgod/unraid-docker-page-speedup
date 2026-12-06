@@ -15,7 +15,7 @@ PLUGIN_URL="https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/
 SUPPORT_URL="https://github.com/ghzgod/unraid-docker-page-speedup"
 
 # --- payload files installed to /usr/local/emhttp/plugins/<name>/ ----------
-FILES=(dockerclient_speedup.py apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
+FILES=(dockerclient_speedup.php apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
 
 # guard: CDATA cannot contain ]]>
 for f in "${FILES[@]}"; do
