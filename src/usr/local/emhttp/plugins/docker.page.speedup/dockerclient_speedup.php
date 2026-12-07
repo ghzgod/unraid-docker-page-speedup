@@ -14,7 +14,9 @@
 // and is a no-op if already patched. The caller is expected to `php -l` the result and roll back on any lint failure.
 //
 // Exit codes: 0 patched, 2 already-patched, 1 anchors-didn't-match (no write), 3 file not readable/writable.
-$path = $argv[1] ?? '/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php';
+// This file sits in the web-served plugin folder; only apply.sh may run it, never a page request.
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+$path = $argv[1] ??'/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php';
 $c = @file_get_contents($path);
 if ($c === false) { fwrite(STDERR, "PATCH_ABORT: cannot read $path\n"); exit(3); }
 if (strpos($c, 'templatesCache') !== false || strpos($c, 'cachedDoc') !== false) { echo "ALREADY_PATCHED\n"; exit(2); }

@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "docker.page.speedup">
 <!ENTITY author  "ghzgod">
-<!ENTITY version "2026.08.29">
+<!ENTITY version "2026.12.07">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
 <!ENTITY plugin  "https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.page.speedup.plg">
 <!ENTITY support "https://github.com/ghzgod/unraid-docker-page-speedup">
@@ -10,6 +10,15 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="6.12" icon="bolt" support="&support;">
 
 <CHANGES>
+##2026.12.07
+- Fix: the speedup now works on a stock Unraid server. The patch step needed
+  python3, which Unraid does not include, so on most servers it quietly rolled
+  back and the Docker page stayed slow. It now runs with the PHP that every
+  Unraid release already has, and the log says why if a patch is not applied.
+- Fix: the settings page shows your saved settings. It always showed the
+  defaults, and pressing Apply again wrote those defaults back.
+  Thanks to luuvasara for both fixes.
+
 ##2026.08.29
 - Fix: upgrading over a running install silently kept the previous version's
   files. Unraid's file installer only writes a target that does not already
@@ -55,93 +64,54 @@ mkdir -p /usr/local/emhttp/plugins/docker.page.speedup
 </INLINE>
 </FILE>
 
-<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/dockerclient_speedup.py">
+<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/dockerclient_speedup.php">
 <INLINE>
 <![CDATA[
-#!/usr/bin/env python3
-# Idempotent, self-verifying performance patch for Unraid's Docker page.
-#
-# Target: /usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php
-#
-# What it does (adds two in-request caches; changes NO behaviour):
-#   Fix A/B  getTemplates()      -> memoize the per-request template dir listing
-#   Fix D/E  getTemplateValue()  -> parse each template XML at most once/request
-#
-# Without these, a full Docker page render calls getTemplateValue() ~9x per
-# container (WebUI, MyIP, Shell, Registry, Support, Project, DonateLink, ReadMe,
-# Icon) and EACH call re-parses every template XML off the USB flash. That is
-# O(containers * fields * templates) flash reads. The caches collapse it to
-# O(templates) parses per request.
-#
-# Safety: writes only if all 4 exact anchors match (so it cleanly no-ops on any
-# Unraid build whose code differs), and is a no-op if already patched. The
-# caller is expected to `php -l` the result and roll back on any lint failure.
-#
-# Exit codes: 0 patched, 2 already-patched, 1 anchors-didn't-match (no write).
-import sys
-
-path = sys.argv[1] if len(sys.argv) > 1 else \
-    "/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
-
-with open(path) as f:
-    c = f.read()
-orig = c
-
-if "templatesCache" in c or "cachedDoc" in c:
-    print("ALREADY_PATCHED")
-    sys.exit(2)
-
-fixes = 0
-
-# --- Fix A: declare getTemplates() memo cache + early return -----------------
-A_old = ("\tpublic function getTemplates($type) {\n"
-         "\t\tglobal $dockerManPaths;\n"
-         "\t\t$tmpls = $dirs = [];")
-A_new = ("\tprivate static $templatesCache = [];\n"
-         "\tpublic function getTemplates($type) {\n"
-         "\t\tglobal $dockerManPaths;\n"
-         "\t\tif (isset(self::$templatesCache[$type])) return self::$templatesCache[$type];\n"
-         "\t\t$tmpls = $dirs = [];")
-if A_old in c:
-    c = c.replace(A_old, A_new, 1); fixes += 1
-
-# --- Fix B: populate getTemplates() memo cache before return ----------------
-B_old = ("\t\tarray_multisort(array_column($tmpls,'name'), SORT_NATURAL|SORT_FLAG_CASE, $tmpls);\n"
-         "\t\treturn $tmpls;\n"
-         "\t}")
-B_new = ("\t\tarray_multisort(array_column($tmpls,'name'), SORT_NATURAL|SORT_FLAG_CASE, $tmpls);\n"
-         "\t\tself::$templatesCache[$type] = $tmpls;\n"
-         "\t\treturn $tmpls;\n"
-         "\t}")
-if B_old in c:
-    c = c.replace(B_old, B_new, 1); fixes += 1
-
-# --- Fix D: add per-request XML-parse cache helper before getTemplateValue --
-D_old = "\tpublic function getTemplateValue($Repository, $field, $scope='all',$name='') {"
-D_new = ("\tprivate static $xmlCache = [];\n"
-         "\tprivate function cachedDoc($path) {\n"
-         "\t\tif (!isset(self::$xmlCache[$path])) { $d = new DOMDocument(); @$d->load($path); self::$xmlCache[$path] = $d; }\n"
-         "\t\treturn self::$xmlCache[$path];\n"
-         "\t}\n"
-         "\tpublic function getTemplateValue($Repository, $field, $scope='all',$name='') {")
-if D_old in c:
-    c = c.replace(D_old, D_new, 1); fixes += 1
-
-# --- Fix E: use the cache inside getTemplateValue ---------------------------
-E_old = ("\t\t\t$doc = new DOMDocument();\n"
-         "\t\t\t$doc->load($file['path']);")
-E_new = "\t\t\t$doc = $this->cachedDoc($file['path']);"
-if E_old in c:
-    c = c.replace(E_old, E_new, 1); fixes += 1
-
-if fixes != 4 or c == orig:
-    sys.stderr.write("PATCH_ABORT: expected 4 anchors, matched %d (file left untouched)\n" % fixes)
-    sys.exit(1)
-
-with open(path, "w") as f:
-    f.write(c)
-print("PATCHED_OK 4")
-sys.exit(0)
+<?php
+// Idempotent, self-verifying performance patch for Unraid's Docker page.
+//
+// Target: /usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php
+//
+// What it does (adds two in-request caches; changes NO behaviour):
+//   Fix A/B  getTemplates()      -> memoize the per-request template dir listing
+//   Fix D/E  getTemplateValue()  -> parse each template XML at most once/request
+//
+// Runs with the PHP CLI that every Unraid release ships for the webGUI itself, so the patch does not depend on
+// python3, which stock Unraid does not include (the earlier dockerclient_speedup.py did).
+//
+// Safety: writes only if all 4 exact anchors match (so it cleanly no-ops on any Unraid build whose code differs),
+// and is a no-op if already patched. The caller is expected to `php -l` the result and roll back on any lint failure.
+//
+// Exit codes: 0 patched, 2 already-patched, 1 anchors-didn't-match (no write), 3 file not readable/writable.
+// This file sits in the web-served plugin folder; only apply.sh may run it, never a page request.
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+$path = $argv[1] ??'/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php';
+$c = @file_get_contents($path);
+if ($c === false) { fwrite(STDERR, "PATCH_ABORT: cannot read $path\n"); exit(3); }
+if (strpos($c, 'templatesCache') !== false || strpos($c, 'cachedDoc') !== false) { echo "ALREADY_PATCHED\n"; exit(2); }
+$fixes = [
+  // Fix A: declare getTemplates() memo cache + early return
+  ["\tpublic function getTemplates(\$type) {\n\t\tglobal \$dockerManPaths;\n\t\t\$tmpls = \$dirs = [];",
+   "\tprivate static \$templatesCache = [];\n\tpublic function getTemplates(\$type) {\n\t\tglobal \$dockerManPaths;\n\t\tif (isset(self::\$templatesCache[\$type])) return self::\$templatesCache[\$type];\n\t\t\$tmpls = \$dirs = [];"],
+  // Fix B: populate getTemplates() memo cache before return
+  ["\t\tarray_multisort(array_column(\$tmpls,'name'), SORT_NATURAL|SORT_FLAG_CASE, \$tmpls);\n\t\treturn \$tmpls;\n\t}",
+   "\t\tarray_multisort(array_column(\$tmpls,'name'), SORT_NATURAL|SORT_FLAG_CASE, \$tmpls);\n\t\tself::\$templatesCache[\$type] = \$tmpls;\n\t\treturn \$tmpls;\n\t}"],
+  // Fix D: add per-request XML-parse cache helper before getTemplateValue
+  ["\tpublic function getTemplateValue(\$Repository, \$field, \$scope='all',\$name='') {",
+   "\tprivate static \$xmlCache = [];\n\tprivate function cachedDoc(\$path) {\n\t\tif (!isset(self::\$xmlCache[\$path])) { \$d = new DOMDocument(); @\$d->load(\$path); self::\$xmlCache[\$path] = \$d; }\n\t\treturn self::\$xmlCache[\$path];\n\t}\n\tpublic function getTemplateValue(\$Repository, \$field, \$scope='all',\$name='') {"],
+  // Fix E: use the cache inside getTemplateValue
+  ["\t\t\t\$doc = new DOMDocument();\n\t\t\t\$doc->load(\$file['path']);",
+   "\t\t\t\$doc = \$this->cachedDoc(\$file['path']);"],
+];
+$n = 0; $orig = $c;
+foreach ($fixes as [$old, $new]) {
+  $pos = strpos($c, $old);
+  if ($pos !== false) { $c = substr_replace($c, $new, $pos, strlen($old)); $n++; }
+}
+if ($n !== 4 || $c === $orig) { fwrite(STDERR, "PATCH_ABORT: expected 4 anchors, matched $n (file left untouched)\n"); exit(1); }
+if (@file_put_contents($path, $c) === false) { fwrite(STDERR, "PATCH_ABORT: cannot write $path\n"); exit(3); }
+echo "PATCHED_OK 4\n";
+exit(0);
 ]]>
 </INLINE>
 </FILE>
@@ -182,11 +152,17 @@ if [ -f "$DC" ]; then
   if [ "$TEMPLATE_CACHE" = "1" ]; then
     if ! grep -q 'templatesCache' "$DC"; then
       cp -f "$DC" "$DCBAK"
-      if python3 "$DIR/dockerclient_speedup.py" "$DC" >/dev/null 2>&1 && php -l "$DC" >/dev/null 2>&1; then
+      php "$DIR/dockerclient_speedup.php" "$DC" >/dev/null 2>&1; rc=$?
+      if [ $rc -eq 0 ] && php -l "$DC" >/dev/null 2>&1; then
         logger -t "$TAG" "template cache ON (Unraid $(grep -oP 'version="\K[^"]+' /etc/unraid-version 2>/dev/null))"
       else
         cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"
-        logger -t "$TAG" "template cache patch failed php -l, rolled back to stock"
+        case $rc in
+          0) why="the patched file failed php -l; restored the stock file" ;;
+          1) why="this Unraid version's DockerClient.php is not the code the patch expects; left it stock" ;;
+          *) why="the patch step could not read or write DockerClient.php (exit $rc); left it stock" ;;
+        esac
+        logger -t "$TAG" "template cache not applied: $why"
       fi
     fi
   else
@@ -219,12 +195,11 @@ if [ -f "$DL" ]; then
   done
 fi
 
-# Boot hardening. Unraid installs plugins very early: on this build the boot-time
-# run patched DockerClient.php, failed its php -l verification, and rolled back to
-# stock, leaving the speedup silently off until something re-ran this script. The
-# same run produced no syslog output at all, which is the tell that the userspace
-# it needs is not up yet. So if the cache was asked for but is not present when we
-# finish, retry once after the system settles. DPS_RETRY stops it looping.
+# Boot hardening. If the cache was asked for but is not present when we finish,
+# retry once after the system settles. DPS_RETRY stops it looping. (Earlier
+# versions ran the patch with python3, which stock Unraid does not include. At boot
+# Unraid installs plugins in file-name order, so a plugin that supplies python3 and
+# sorts after this one is not installed yet when this first runs.)
 if [ "$TEMPLATE_CACHE" = "1" ] && [ "${DPS_RETRY:-0}" != "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null; then
   logger -t "$TAG" "template cache not applied on this pass; retrying in 90s"
   nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 &
@@ -271,9 +246,10 @@ Menu="Utilities"
 Title="Unraid Docker Page Speedup"
 ---
 <?PHP
-/* Unraid Docker Page Speedup settings. Config auto-loads as $docker_page_speedup_cfg
-   from /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg */
-$cfg = $docker_page_speedup_cfg ?? [];
+/* Unraid Docker Page Speedup settings, read from
+   /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg (over default.cfg). The webGUI does not load a
+   plugin's config into a page variable by itself, so read it here. */
+$cfg = parse_plugin_cfg('docker.page.speedup');
 $tc  = $cfg['TEMPLATE_CACHE'] ?? '1';
 $si  = $cfg['STATS_INTERVAL'] ?? '5';
 ?>
