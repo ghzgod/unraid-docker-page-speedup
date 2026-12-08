@@ -31,11 +31,17 @@ if [ -f "$DC" ]; then
   if [ "$TEMPLATE_CACHE" = "1" ]; then
     if ! grep -q 'templatesCache' "$DC"; then
       cp -f "$DC" "$DCBAK"
-      if python3 "$DIR/dockerclient_speedup.py" "$DC" >/dev/null 2>&1 && php -l "$DC" >/dev/null 2>&1; then
+      php "$DIR/dockerclient_speedup.php" "$DC" >/dev/null 2>&1; rc=$?
+      if [ $rc -eq 0 ] && php -l "$DC" >/dev/null 2>&1; then
         logger -t "$TAG" "template cache ON (Unraid $(grep -oP 'version="\K[^"]+' /etc/unraid-version 2>/dev/null))"
       else
         cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"
-        logger -t "$TAG" "template cache patch failed php -l, rolled back to stock"
+        case $rc in
+          0) why="the patched file failed php -l; restored the stock file" ;;
+          1) why="this Unraid version's DockerClient.php is not the code the patch expects; left it stock" ;;
+          *) why="the patch step could not read or write DockerClient.php (exit $rc); left it stock" ;;
+        esac
+        logger -t "$TAG" "template cache not applied: $why"
       fi
     fi
   else
@@ -68,12 +74,11 @@ if [ -f "$DL" ]; then
   done
 fi
 
-# Boot hardening. Unraid installs plugins very early: on this build the boot-time
-# run patched DockerClient.php, failed its php -l verification, and rolled back to
-# stock, leaving the speedup silently off until something re-ran this script. The
-# same run produced no syslog output at all, which is the tell that the userspace
-# it needs is not up yet. So if the cache was asked for but is not present when we
-# finish, retry once after the system settles. DPS_RETRY stops it looping.
+# Boot hardening. If the cache was asked for but is not present when we finish,
+# retry once after the system settles. DPS_RETRY stops it looping. (Earlier
+# versions ran the patch with python3, which stock Unraid does not include. At boot
+# Unraid installs plugins in file-name order, so a plugin that supplies python3 and
+# sorts after this one is not installed yet when this first runs.)
 if [ "$TEMPLATE_CACHE" = "1" ] && [ "${DPS_RETRY:-0}" != "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null; then
   logger -t "$TAG" "template cache not applied on this pass; retrying in 90s"
   nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 &
