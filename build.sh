@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.08.29}"
+VERSION="${1:-2026.12.07}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -44,6 +44,15 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- Fix: the speedup now works on a stock Unraid server. The patch step needed
+  python3, which Unraid does not include, so on most servers it quietly rolled
+  back and the Docker page stayed slow. It now runs with the PHP that every
+  Unraid release already has, and the log says why if a patch is not applied.
+- Fix: the settings page shows your saved settings. It always showed the
+  defaults, and pressing Apply again wrote those defaults back.
+  Thanks to luuvasara for both fixes.
+
+##2026.08.29
 - Fix: upgrading over a running install silently kept the previous version's
   files. Unraid's file installer only writes a target that does not already
   exist, so only brand-new files landed and everything else stayed on the old
