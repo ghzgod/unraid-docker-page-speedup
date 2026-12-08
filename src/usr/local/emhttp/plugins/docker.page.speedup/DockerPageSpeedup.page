@@ -2,9 +2,10 @@ Menu="Utilities"
 Title="Unraid Docker Page Speedup"
 ---
 <?PHP
-/* Unraid Docker Page Speedup settings. Config auto-loads as $docker_page_speedup_cfg
-   from /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg */
-$cfg = $docker_page_speedup_cfg ?? [];
+/* Unraid Docker Page Speedup settings, read from
+   /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg (over default.cfg). The webGUI does not load a
+   plugin's config into a page variable by itself, so read it here. */
+$cfg = parse_plugin_cfg('docker.page.speedup');
 $tc  = $cfg['TEMPLATE_CACHE'] ?? '1';
 $si  = $cfg['STATS_INTERVAL'] ?? '5';
 ?>
