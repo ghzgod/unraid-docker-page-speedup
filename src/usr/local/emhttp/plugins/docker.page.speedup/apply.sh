@@ -1,5 +1,5 @@
 #!/bin/bash
-# apply.sh: config-driven application of the two Docker-page optimizations.
+# apply.sh: config-driven application of the Docker-page optimizations.
 #
 # Invoked:
 #   * at plugin install / every boot  (via the .plg <FILE Run>)
@@ -14,6 +14,8 @@ DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
 DCBAK="$DC.dpspeedup.orig"
 DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load"
 DLBAK="$DL.dpspeedup.orig"
+PG="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page"
+PGBAK="$PG.dpspeedup.orig"
 
 # --- read config (fall back to sane defaults) ------------------------------
 TEMPLATE_CACHE=1
@@ -74,13 +76,35 @@ if [ -f "$DL" ]; then
   done
 fi
 
+# --- 3) DockerContainers.page live-stats lookups (browser CPU load) ----------
+# Stock searches the whole page twice per container on every stats refresh. The
+# patch searches it once per refresh. Same labels, same values, no setting.
+page_failed=0
+if [ -f "$PG" ] && ! grep -q 'dpsLabels' "$PG"; then
+  cp -pf "$PG" "$PGBAK"
+  php "$DIR/dockerpage_speedup.php" "$PG" >/dev/null 2>&1; rc=$?
+  if [ $rc -eq 0 ] && php -l "$PG" >/dev/null 2>&1; then
+    logger -t "$TAG" "single-pass live stats ON"
+  else
+    cp -pf "$PGBAK" "$PG"; rm -f "$PGBAK"
+    case $rc in
+      0) why="the patched file failed php -l; restored the stock file"; page_failed=1 ;;
+      1) why="this Unraid version's DockerContainers.page is not the code the patch expects; left it stock" ;;
+      *) why="the patch step could not read or write DockerContainers.page (exit $rc); left it stock"; page_failed=1 ;;
+    esac
+    logger -t "$TAG" "single-pass live stats not applied: $why"
+  fi
+fi
+
 # Boot hardening. If the cache was asked for but is not present when we finish,
 # retry once after the system settles. DPS_RETRY stops it looping. (Earlier
 # versions ran the patch with python3, which stock Unraid does not include. At boot
 # Unraid installs plugins in file-name order, so a plugin that supplies python3 and
 # sorts after this one is not installed yet when this first runs.)
-if [ "$TEMPLATE_CACHE" = "1" ] && [ "${DPS_RETRY:-0}" != "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null; then
-  logger -t "$TAG" "template cache not applied on this pass; retrying in 90s"
+cache_missing=0
+[ "$TEMPLATE_CACHE" = "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null && cache_missing=1
+if [ "${DPS_RETRY:-0}" != "1" ] && [ "$cache_missing$page_failed" != "00" ]; then
+  logger -t "$TAG" "a patch was not applied on this pass; retrying in 90s"
   nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 &
 fi
 exit 0

@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "docker.page.speedup">
 <!ENTITY author  "ghzgod">
-<!ENTITY version "2026.12.07">
+<!ENTITY version "2026.12.27">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
 <!ENTITY plugin  "https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.page.speedup.plg">
 <!ENTITY support "https://github.com/ghzgod/unraid-docker-page-speedup">
@@ -10,6 +10,9 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="6.12" icon="bolt" support="&support;">
 
 <CHANGES>
+##2026.12.27
+- Live container stats now use less browser CPU while the Docker page is open.
+
 ##2026.12.07
 - Fix: the speedup now works on a stock Unraid server. The patch step needed
   python3, which Unraid does not include, so on most servers it quietly rolled
@@ -116,11 +119,68 @@ exit(0);
 </INLINE>
 </FILE>
 
+<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/dockerpage_speedup.php">
+<INLINE>
+<![CDATA[
+<?php
+// Idempotent, self-verifying performance patch for the Docker page's live stats.
+//
+// Target: /usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page
+//
+// Stock looks up every container's CPU and memory label with its own jQuery class search. Firefox walks the whole
+// page for each of those searches, so 150 running containers cost about 300 full page walks on every refresh. The
+// patch collects all the labels in one search per refresh, and only writes a label whose value changed.
+//
+// Safety: writes only if every exact anchor matches exactly once (so it cleanly no-ops on any Unraid build whose code
+// differs), and is a no-op if already patched. The caller is expected to `php -l` the result and roll back on failure.
+//
+// Exit codes: 0 patched, 2 already-patched, 1 anchors-didn't-match (no write), 3 file not readable/writable.
+// This file sits in the web-served plugin folder; only apply.sh may run it, never a page request.
+if (PHP_SAPI !== 'cli') { http_response_code(404); exit; }
+$path = $argv[1] ?? '/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page';
+$c = @file_get_contents($path);
+if ($c === false) { fwrite(STDERR, "PATCH_ABORT: cannot read $path\n"); exit(3); }
+if (strpos($c, 'dpsLabels') !== false) { echo "ALREADY_PATCHED\n"; exit(2); }
+
+$collect = <<<'JS'
+dockerload.on('message', function(msg){
+  var dpsLabels = Object.create(null);
+  document.querySelectorAll('[class*="cpu-"],[class*="mem-"]').forEach(function(el){
+    el.classList.forEach(function(name){ (dpsLabels[name] = dpsLabels[name] || []).push(el); });
+  });
+  var dpsWrite = function(name, text){
+    if (text === undefined) return;
+    (dpsLabels[name] || []).forEach(function(el){ if (el.textContent !== text) el.textContent = text; });
+  };
+  var data = msg.split('\n');
+JS;
+$fixes = [
+  // Fix A: collect every live label once per refresh
+  ["dockerload.on('message', function(msg){\n  var data = msg.split('\\n');", $collect],
+  // Fix B: CPU labels come from that collection
+  ["    \$('.cpu-'+id[0]).text(w1.replace('.','<?=_var(\$display,'number','.,')[0]?>'));",
+   "    dpsWrite('cpu-'+id[0], w1.replace('.','<?=_var(\$display,'number','.,')[0]?>'));"],
+  // Fix C: and so do the memory labels
+  ["    \$('.mem-'+id[0]).text(id[2]);",
+   "    dpsWrite('mem-'+id[0], id[2]);"],
+];
+$n = 0;
+foreach ($fixes as [$old, $new]) {
+  if (substr_count($c, $old) === 1) { $c = str_replace($old, $new, $c); $n++; }
+}
+if ($n !== 3) { fwrite(STDERR, "PATCH_ABORT: expected 3 anchors, matched $n (file left untouched)\n"); exit(1); }
+if (@file_put_contents($path, $c) === false) { fwrite(STDERR, "PATCH_ABORT: cannot write $path\n"); exit(3); }
+echo "PATCHED_OK 3\n";
+exit(0);
+]]>
+</INLINE>
+</FILE>
+
 <FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/apply.sh">
 <INLINE>
 <![CDATA[
 #!/bin/bash
-# apply.sh: config-driven application of the two Docker-page optimizations.
+# apply.sh: config-driven application of the Docker-page optimizations.
 #
 # Invoked:
 #   * at plugin install / every boot  (via the .plg <FILE Run>)
@@ -135,6 +195,8 @@ DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
 DCBAK="$DC.dpspeedup.orig"
 DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load"
 DLBAK="$DL.dpspeedup.orig"
+PG="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page"
+PGBAK="$PG.dpspeedup.orig"
 
 # --- read config (fall back to sane defaults) ------------------------------
 TEMPLATE_CACHE=1
@@ -195,13 +257,35 @@ if [ -f "$DL" ]; then
   done
 fi
 
+# --- 3) DockerContainers.page live-stats lookups (browser CPU load) ----------
+# Stock searches the whole page twice per container on every stats refresh. The
+# patch searches it once per refresh. Same labels, same values, no setting.
+page_failed=0
+if [ -f "$PG" ] && ! grep -q 'dpsLabels' "$PG"; then
+  cp -pf "$PG" "$PGBAK"
+  php "$DIR/dockerpage_speedup.php" "$PG" >/dev/null 2>&1; rc=$?
+  if [ $rc -eq 0 ] && php -l "$PG" >/dev/null 2>&1; then
+    logger -t "$TAG" "single-pass live stats ON"
+  else
+    cp -pf "$PGBAK" "$PG"; rm -f "$PGBAK"
+    case $rc in
+      0) why="the patched file failed php -l; restored the stock file"; page_failed=1 ;;
+      1) why="this Unraid version's DockerContainers.page is not the code the patch expects; left it stock" ;;
+      *) why="the patch step could not read or write DockerContainers.page (exit $rc); left it stock"; page_failed=1 ;;
+    esac
+    logger -t "$TAG" "single-pass live stats not applied: $why"
+  fi
+fi
+
 # Boot hardening. If the cache was asked for but is not present when we finish,
 # retry once after the system settles. DPS_RETRY stops it looping. (Earlier
 # versions ran the patch with python3, which stock Unraid does not include. At boot
 # Unraid installs plugins in file-name order, so a plugin that supplies python3 and
 # sorts after this one is not installed yet when this first runs.)
-if [ "$TEMPLATE_CACHE" = "1" ] && [ "${DPS_RETRY:-0}" != "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null; then
-  logger -t "$TAG" "template cache not applied on this pass; retrying in 90s"
+cache_missing=0
+[ "$TEMPLATE_CACHE" = "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null && cache_missing=1
+if [ "${DPS_RETRY:-0}" != "1" ] && [ "$cache_missing$page_failed" != "00" ]; then
+  logger -t "$TAG" "a patch was not applied on this pass; retrying in 90s"
   nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 &
 fi
 exit 0
@@ -213,13 +297,15 @@ exit 0
 <INLINE>
 <![CDATA[
 #!/bin/bash
-# unpatch.sh: revert BOTH live patches to stock (called on plugin removal).
+# unpatch.sh: revert every live patch to stock (called on plugin removal).
 TAG="docker-page-speedup"
 DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"; DCBAK="$DC.dpspeedup.orig"
 DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load";        DLBAK="$DL.dpspeedup.orig"
+PG="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page";       PGBAK="$PG.dpspeedup.orig"
 
 [ -f "$DCBAK" ] && { cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"; logger -t "$TAG" "restored stock DockerClient.php"; }
 [ -f "$DLBAK" ] && { cp -f "$DLBAK" "$DL"; rm -f "$DLBAK"; logger -t "$TAG" "restored stock docker_load"; }
+[ -f "$PGBAK" ] && { cp -pf "$PGBAK" "$PG"; rm -f "$PGBAK"; logger -t "$TAG" "restored stock DockerContainers.page"; }
 # respawn only the real php pusher, never a shell that references the path
 for p in $(pgrep -f "nchan/docker_load" 2>/dev/null); do
   [ "$p" = "$$" ] && continue

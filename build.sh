@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.12.07}"
+VERSION="${1:-2026.12.27}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -15,7 +15,7 @@ PLUGIN_URL="https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/
 SUPPORT_URL="https://github.com/ghzgod/unraid-docker-page-speedup"
 
 # --- payload files installed to /usr/local/emhttp/plugins/<name>/ ----------
-FILES=(dockerclient_speedup.php apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
+FILES=(dockerclient_speedup.php dockerpage_speedup.php apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
 
 # guard: CDATA cannot contain ]]>
 for f in "${FILES[@]}"; do
@@ -44,6 +44,9 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- Live container stats now use less browser CPU while the Docker page is open.
+
+##2026.12.07
 - Fix: the speedup now works on a stock Unraid server. The patch step needed
   python3, which Unraid does not include, so on most servers it quietly rolled
   back and the Docker page stayed slow. It now runs with the PHP that every
