@@ -9,7 +9,10 @@
 # match it. Idempotent and fully reversible. Every change is built and checked on
 # a side copy first, so a live file is only ever replaced by a complete one.
 . /usr/local/emhttp/plugins/docker.page.speedup/common.sh || exit 1
-if ! take_lock; then say "another run is still busy; nothing changed"; exit 0; fi
+if ! take_lock; then say "another run is still busy; nothing changed"; exit 1; fi
+# Waited behind a removal: the plugin is gone, so leave the stock files alone.
+[ -f "$DIR/apply.sh" ] || exit 0
+failed=0
 
 # --- read config (fall back to sane defaults) ------------------------------
 TEMPLATE_CACHE=1
@@ -29,11 +32,12 @@ if [ -f "$DC" ]; then
       if patch_file "$DC" "$DCBAK" dockerclient_speedup.php; then
         say "template cache ON (Unraid $(grep -oP 'version="\K[^"]+' /etc/unraid-version 2>/dev/null))"
       else
+        [ $? -eq 1 ] || failed=1
         say "template cache not applied: $WHY; left it stock"
       fi
     fi
-  elif grep -q 'templatesCache' "$DC" && [ -f "$DCBAK" ]; then
-    restore "$DC" "$DCBAK" && say "template cache OFF, restored stock DockerClient.php"
+  elif grep -q 'templatesCache' "$DC"; then
+    if restore "$DC" "$DCBAK"; then say "template cache OFF"; else failed=1; fi
   fi
 fi
 
@@ -43,14 +47,14 @@ fi
 # CPU and on the browser GPU). Always start from stock, so it's re-configurable.
 if [ -f "$DL" ]; then
   new="$DL.dpspeedup.new"
-  if { [ -s "$DLBAK" ] || place "$DL" "$DLBAK"; } \
+  if { if is_stock "$DL" "$DL"; then place "$DL" "$DLBAK"; else usable "$DL" "$DLBAK"; fi; } \
      && place "$DLBAK" "$new" \
      && { [ "$STATS_INTERVAL" -eq 1 ] || sed -i "s/sleep(1);/sleep(${STATS_INTERVAL});/" "$new"; } \
-     && [ -s "$new" ] && mv -f "$new" "$DL"; then
+     && [ -s "$new" ] && mv -fT "$new" "$DL"; then
     if [ "$STATS_INTERVAL" -gt 1 ]; then say "docker stats refresh = ${STATS_INTERVAL}s"; else say "docker stats refresh = 1s (stock)"; fi
     respawn_pusher
   else
-    rm -f "$new"; say "docker stats refresh not changed: could not write a copy of docker_load"
+    rm -f "$new"; failed=1; say "docker stats refresh not changed: no usable stock copy of docker_load, or it could not be written"
   fi
 fi
 
@@ -63,7 +67,7 @@ if [ -f "$PG" ] && ! grep -q 'dpsLabels' "$PG"; then
   if [ $rc -eq 0 ]; then
     say "single-pass live stats ON"
   else
-    [ $rc -eq 1 ] || page_failed=1
+    [ $rc -eq 1 ] || { page_failed=1; failed=1; }
     say "single-pass live stats not applied: $WHY; left it stock"
   fi
 fi
@@ -77,4 +81,4 @@ if [ "${DPS_RETRY:-0}" != "1" ] && [ "$cache_missing$page_failed" != "00" ]; the
   say "a patch was not applied on this pass; retrying in 90s"
   nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 9>&- &
 fi
-exit 0
+exit $failed

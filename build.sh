@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.12.27a}"
+VERSION="${1:-2026.12.27b}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -44,6 +44,12 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- Removing the plugin stops, and keeps it installed, if a stock file could not be
+  put back. A damaged backup is never used.
+- An Apply that waits behind a removal no longer patches the page again.
+- The installer says so when a change could not be applied.
+
+##2026.12.27a
 - Safer patching: each change is built and checked on a side copy, then swapped
   in as one complete file. If a copy or backup fails, the Docker page stays as
   it was, and the backup is only removed once the stock file is really back.
@@ -123,9 +129,10 @@ mkdir -p /boot/config/plugins/docker.page.speedup
 chmod +x /usr/local/emhttp/plugins/docker.page.speedup/apply.sh \
          /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh
 # apply per the saved config
-bash /usr/local/emhttp/plugins/docker.page.speedup/apply.sh
+applied=1; bash /usr/local/emhttp/plugins/docker.page.speedup/apply.sh || applied=0
 echo "----------------------------------------------------"
 echo " Unraid Docker Page Speedup installed."
+[ $applied = 1 ] || echo " NOTE: a change could not be applied. The syslog says why."
 echo " Settings -> Utilities -> Unraid Docker Page Speedup (or the bolt icon)."
 echo " Re-applied on every boot. syslog tag: docker-page-speedup"
 echo "----------------------------------------------------"
@@ -136,7 +143,7 @@ echo "----------------------------------------------------"
 <FILE Run="/bin/bash" Method="remove">
 <INLINE>
 <![CDATA[
-bash /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh 2>/dev/null
+bash /usr/local/emhttp/plugins/docker.page.speedup/unpatch.sh || exit 1
 rm -rf /usr/local/emhttp/plugins/docker.page.speedup
 rm -rf /boot/config/plugins/docker.page.speedup
 ]]>
