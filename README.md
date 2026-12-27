@@ -67,8 +67,9 @@ Config persists at `/boot/config/plugins/docker.page.speedup/docker.page.speedup
 - **Anchor-guarded**. The `DockerClient.php` and `DockerContainers.page` patches only
   edit if every exact code anchor matches, so on any Unraid build whose code differs
   they do nothing (verified: they abort and leave the file byte-for-byte untouched).
-- **Verified**. Runs `php -l` after patching and **auto-rolls-back** to stock on
-  any parse error.
+- **Verified**. Builds and checks each patched file on a side copy (`php -l`), saves
+  the stock file, then swaps the copy in. If any step fails, the stock file stays
+  in place.
 - **Reversible**. A stock backup of each file is kept; uninstall restores them all,
   and a reboot restores stock regardless. Logs to syslog tag `docker-page-speedup`.
 

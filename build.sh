@@ -7,7 +7,7 @@
 set -euo pipefail
 
 cd "$(dirname "$0")"
-VERSION="${1:-2026.12.27}"
+VERSION="${1:-2026.12.27a}"
 NAME="docker.page.speedup"
 SRC="src/usr/local/emhttp/plugins/$NAME"
 OUT="$NAME.plg"
@@ -15,7 +15,7 @@ PLUGIN_URL="https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/
 SUPPORT_URL="https://github.com/ghzgod/unraid-docker-page-speedup"
 
 # --- payload files installed to /usr/local/emhttp/plugins/<name>/ ----------
-FILES=(dockerclient_speedup.php dockerpage_speedup.php apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
+FILES=(dockerclient_speedup.php dockerpage_speedup.php common.sh apply.sh unpatch.sh default.cfg DockerPageSpeedup.page README.md)
 
 # guard: CDATA cannot contain ]]>
 for f in "${FILES[@]}"; do
@@ -44,6 +44,13 @@ cat <<XMLHEAD
 
 <CHANGES>
 ##$VERSION
+- Safer patching: each change is built and checked on a side copy, then swapped
+  in as one complete file. If a copy or backup fails, the Docker page stays as
+  it was, and the backup is only removed once the stock file is really back.
+- Install, Apply and the boot retry now wait for each other instead of
+  overlapping.
+
+##2026.12.27
 - Live container stats now use less browser CPU while the Docker page is open.
 
 ##2026.12.07

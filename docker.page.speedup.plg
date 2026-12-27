@@ -2,7 +2,7 @@
 <!DOCTYPE PLUGIN [
 <!ENTITY name    "docker.page.speedup">
 <!ENTITY author  "ghzgod">
-<!ENTITY version "2026.12.27">
+<!ENTITY version "2026.12.27a">
 <!ENTITY launch  "Settings/DockerPageSpeedup">
 <!ENTITY plugin  "https://raw.githubusercontent.com/ghzgod/unraid-docker-page-speedup/main/docker.page.speedup.plg">
 <!ENTITY support "https://github.com/ghzgod/unraid-docker-page-speedup">
@@ -10,6 +10,13 @@
 <PLUGIN name="&name;" author="&author;" version="&version;" launch="&launch;" pluginURL="&plugin;" min="6.12" icon="bolt" support="&support;">
 
 <CHANGES>
+##2026.12.27a
+- Safer patching: each change is built and checked on a side copy, then swapped
+  in as one complete file. If a copy or backup fails, the Docker page stays as
+  it was, and the backup is only removed once the stock file is really back.
+- Install, Apply and the boot retry now wait for each other instead of
+  overlapping.
+
 ##2026.12.27
 - Live container stats now use less browser CPU while the Docker page is open.
 
@@ -176,6 +183,71 @@ exit(0);
 </INLINE>
 </FILE>
 
+<FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/common.sh">
+<INLINE>
+<![CDATA[
+#!/bin/bash
+# common.sh: shared by apply.sh and unpatch.sh. Defines names and functions only; running it does nothing.
+TAG="docker-page-speedup"
+DIR="/usr/local/emhttp/plugins/docker.page.speedup"
+CFG="/boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg"
+LOCK="/var/run/docker-page-speedup.lock"
+DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
+DCBAK="$DC.dpspeedup.orig"
+DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load"
+DLBAK="$DL.dpspeedup.orig"
+PG="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page"
+PGBAK="$PG.dpspeedup.orig"
+
+say() { logger -t "$TAG" "$1"; }
+
+# One run at a time: install, Settings -> Apply, the boot retry and removal can overlap.
+take_lock() { exec 9>"$LOCK" && flock -w 60 9; }
+
+# place FROM TO: make TO an exact copy of FROM in one step. TO is either the old file or the complete
+# new one, never half written, and stays untouched if anything fails.
+place() {
+  local tmp="$2.dpspeedup.tmp"
+  if [ -s "$1" ] && cp -pf "$1" "$tmp" && cmp -s "$1" "$tmp" && mv -f "$tmp" "$2"; then return 0; fi
+  rm -f "$tmp"; return 1
+}
+
+# restore FILE BACKUP: put the stock file back. The backup is removed only once that worked.
+restore() {
+  if place "$2" "$1"; then rm -f "$2"; return 0; fi
+  say "could not restore stock $(basename "$1"); the backup is kept at $2"
+  return 1
+}
+
+# patch_file FILE BACKUP PATCHER: patch and check a side copy, save the stock file, then swap the copy in.
+# Returns 0 patched, 1 not the code the patch expects, 2 failed. FILE stays stock on 1 and 2; WHY says why.
+patch_file() {
+  local new="$1.dpspeedup.new" name rc; name="$(basename "$1")"; WHY=""
+  if ! place "$1" "$new"; then WHY="could not copy $name"; return 2; fi
+  php "$DIR/$3" "$new" >/dev/null 2>&1; rc=$?
+  if [ $rc -eq 1 ]; then WHY="this Unraid version's $name is not the code the patch expects"
+  elif [ $rc -ne 0 ]; then WHY="the patch step could not read or write its copy of $name (exit $rc)"; rc=2
+  elif ! php -l "$new" >/dev/null 2>&1; then WHY="the patched $name failed php -l"; rc=2
+  elif ! place "$1" "$2"; then WHY="could not save a backup of $name"; rc=2
+  elif ! mv -f "$new" "$1"; then WHY="could not put the patched $name in place"; rc=2
+  fi
+  rm -f "$new"; return $rc
+}
+
+# Respawn the running stats pusher (if the page is open) so a new interval takes effect now.
+# Only kill the real pusher (a php process running the script), never a shell that merely
+# references the path (matched by cmdline). Check the actual exe.
+respawn_pusher() {
+  local p
+  for p in $(pgrep -f "nchan/docker_load" 2>/dev/null); do
+    [ "$p" = "$$" ] && continue
+    case "$(readlink -f "/proc/$p/exe" 2>/dev/null)" in */php*) kill "$p" 2>/dev/null;; esac
+  done
+}
+]]>
+</INLINE>
+</FILE>
+
 <FILE Name="/usr/local/emhttp/plugins/docker.page.speedup/apply.sh">
 <INLINE>
 <![CDATA[
@@ -187,16 +259,10 @@ exit(0);
 #   * after Settings -> Apply          (via the page's #command)
 # Reads /boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg (which
 # update.php has already written before calling us) and makes the live webGUI
-# match it. Idempotent, php -l verified with auto-rollback, fully reversible.
-TAG="docker-page-speedup"
-DIR="/usr/local/emhttp/plugins/docker.page.speedup"
-CFG="/boot/config/plugins/docker.page.speedup/docker.page.speedup.cfg"
-DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"
-DCBAK="$DC.dpspeedup.orig"
-DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load"
-DLBAK="$DL.dpspeedup.orig"
-PG="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page"
-PGBAK="$PG.dpspeedup.orig"
+# match it. Idempotent and fully reversible. Every change is built and checked on
+# a side copy first, so a live file is only ever replaced by a complete one.
+. /usr/local/emhttp/plugins/docker.page.speedup/common.sh || exit 1
+if ! take_lock; then say "another run is still busy; nothing changed"; exit 0; fi
 
 # --- read config (fall back to sane defaults) ------------------------------
 TEMPLATE_CACHE=1
@@ -213,48 +279,32 @@ case "$STATS_INTERVAL" in ''|*[!0-9]*) STATS_INTERVAL=5;; esac
 if [ -f "$DC" ]; then
   if [ "$TEMPLATE_CACHE" = "1" ]; then
     if ! grep -q 'templatesCache' "$DC"; then
-      cp -f "$DC" "$DCBAK"
-      php "$DIR/dockerclient_speedup.php" "$DC" >/dev/null 2>&1; rc=$?
-      if [ $rc -eq 0 ] && php -l "$DC" >/dev/null 2>&1; then
-        logger -t "$TAG" "template cache ON (Unraid $(grep -oP 'version="\K[^"]+' /etc/unraid-version 2>/dev/null))"
+      if patch_file "$DC" "$DCBAK" dockerclient_speedup.php; then
+        say "template cache ON (Unraid $(grep -oP 'version="\K[^"]+' /etc/unraid-version 2>/dev/null))"
       else
-        cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"
-        case $rc in
-          0) why="the patched file failed php -l; restored the stock file" ;;
-          1) why="this Unraid version's DockerClient.php is not the code the patch expects; left it stock" ;;
-          *) why="the patch step could not read or write DockerClient.php (exit $rc); left it stock" ;;
-        esac
-        logger -t "$TAG" "template cache not applied: $why"
+        say "template cache not applied: $WHY; left it stock"
       fi
     fi
-  else
-    if grep -q 'templatesCache' "$DC" && [ -f "$DCBAK" ]; then
-      cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"
-      logger -t "$TAG" "template cache OFF, restored stock DockerClient.php"
-    fi
+  elif grep -q 'templatesCache' "$DC" && [ -f "$DCBAK" ]; then
+    restore "$DC" "$DCBAK" && say "template cache OFF, restored stock DockerClient.php"
   fi
 fi
 
 # --- 2) docker_load live-stats refresh interval (CPU/GPU load) --------------
 # The stock nchan pusher runs `docker stats` on every container every 1s while
 # the Docker page is open, forcing a full table repaint each second (heavy on
-# CPU and on the browser GPU). We reset to stock, then set the chosen interval.
+# CPU and on the browser GPU). Always start from stock, so it's re-configurable.
 if [ -f "$DL" ]; then
-  [ -f "$DLBAK" ] || cp -f "$DL" "$DLBAK"   # capture pristine stock once (boot = stock)
-  cp -f "$DLBAK" "$DL"                        # always start from stock so it's re-configurable
-  if [ "$STATS_INTERVAL" -gt 1 ]; then
-    sed -i "s/sleep(1);/sleep(${STATS_INTERVAL});/" "$DL"
-    logger -t "$TAG" "docker stats refresh = ${STATS_INTERVAL}s"
+  new="$DL.dpspeedup.new"
+  if { [ -s "$DLBAK" ] || place "$DL" "$DLBAK"; } \
+     && place "$DLBAK" "$new" \
+     && { [ "$STATS_INTERVAL" -eq 1 ] || sed -i "s/sleep(1);/sleep(${STATS_INTERVAL});/" "$new"; } \
+     && [ -s "$new" ] && mv -f "$new" "$DL"; then
+    if [ "$STATS_INTERVAL" -gt 1 ]; then say "docker stats refresh = ${STATS_INTERVAL}s"; else say "docker stats refresh = 1s (stock)"; fi
+    respawn_pusher
   else
-    logger -t "$TAG" "docker stats refresh = 1s (stock)"
+    rm -f "$new"; say "docker stats refresh not changed: could not write a copy of docker_load"
   fi
-  # respawn the running pusher (if the page is open) so the change takes effect now.
-  # Only kill the real pusher (a php process running the script), never a shell
-  # that merely references the path (matched by cmdline). Check the actual exe.
-  for p in $(pgrep -f "nchan/docker_load" 2>/dev/null); do
-    [ "$p" = "$$" ] && continue
-    case "$(readlink -f /proc/$p/exe 2>/dev/null)" in */php*) kill "$p" 2>/dev/null;; esac
-  done
 fi
 
 # --- 3) DockerContainers.page live-stats lookups (browser CPU load) ----------
@@ -262,31 +312,23 @@ fi
 # patch searches it once per refresh. Same labels, same values, no setting.
 page_failed=0
 if [ -f "$PG" ] && ! grep -q 'dpsLabels' "$PG"; then
-  cp -pf "$PG" "$PGBAK"
-  php "$DIR/dockerpage_speedup.php" "$PG" >/dev/null 2>&1; rc=$?
-  if [ $rc -eq 0 ] && php -l "$PG" >/dev/null 2>&1; then
-    logger -t "$TAG" "single-pass live stats ON"
+  patch_file "$PG" "$PGBAK" dockerpage_speedup.php; rc=$?
+  if [ $rc -eq 0 ]; then
+    say "single-pass live stats ON"
   else
-    cp -pf "$PGBAK" "$PG"; rm -f "$PGBAK"
-    case $rc in
-      0) why="the patched file failed php -l; restored the stock file"; page_failed=1 ;;
-      1) why="this Unraid version's DockerContainers.page is not the code the patch expects; left it stock" ;;
-      *) why="the patch step could not read or write DockerContainers.page (exit $rc); left it stock"; page_failed=1 ;;
-    esac
-    logger -t "$TAG" "single-pass live stats not applied: $why"
+    [ $rc -eq 1 ] || page_failed=1
+    say "single-pass live stats not applied: $WHY; left it stock"
   fi
 fi
 
-# Boot hardening. If the cache was asked for but is not present when we finish,
-# retry once after the system settles. DPS_RETRY stops it looping. (Earlier
-# versions ran the patch with python3, which stock Unraid does not include. At boot
-# Unraid installs plugins in file-name order, so a plugin that supplies python3 and
-# sorts after this one is not installed yet when this first runs.)
+# Boot hardening. If a patch was asked for but is not present when we finish,
+# retry once after the system settles. DPS_RETRY stops it looping. The waiting
+# retry must not hold the lock (9>&-).
 cache_missing=0
 [ "$TEMPLATE_CACHE" = "1" ] && ! grep -q 'templatesCache' "$DC" 2>/dev/null && cache_missing=1
 if [ "${DPS_RETRY:-0}" != "1" ] && [ "$cache_missing$page_failed" != "00" ]; then
-  logger -t "$TAG" "a patch was not applied on this pass; retrying in 90s"
-  nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 &
+  say "a patch was not applied on this pass; retrying in 90s"
+  nohup bash -c "sleep 90; DPS_RETRY=1 bash '$DIR/apply.sh'" >/dev/null 2>&1 9>&- &
 fi
 exit 0
 ]]>
@@ -298,19 +340,13 @@ exit 0
 <![CDATA[
 #!/bin/bash
 # unpatch.sh: revert every live patch to stock (called on plugin removal).
-TAG="docker-page-speedup"
-DC="/usr/local/emhttp/plugins/dynamix.docker.manager/include/DockerClient.php"; DCBAK="$DC.dpspeedup.orig"
-DL="/usr/local/emhttp/plugins/dynamix.docker.manager/nchan/docker_load";        DLBAK="$DL.dpspeedup.orig"
-PG="/usr/local/emhttp/plugins/dynamix.docker.manager/DockerContainers.page";       PGBAK="$PG.dpspeedup.orig"
+. /usr/local/emhttp/plugins/docker.page.speedup/common.sh || exit 1
+take_lock || say "another run is still busy; restoring the stock files anyway"
 
-[ -f "$DCBAK" ] && { cp -f "$DCBAK" "$DC"; rm -f "$DCBAK"; logger -t "$TAG" "restored stock DockerClient.php"; }
-[ -f "$DLBAK" ] && { cp -f "$DLBAK" "$DL"; rm -f "$DLBAK"; logger -t "$TAG" "restored stock docker_load"; }
-[ -f "$PGBAK" ] && { cp -pf "$PGBAK" "$PG"; rm -f "$PGBAK"; logger -t "$TAG" "restored stock DockerContainers.page"; }
-# respawn only the real php pusher, never a shell that references the path
-for p in $(pgrep -f "nchan/docker_load" 2>/dev/null); do
-  [ "$p" = "$$" ] && continue
-  case "$(readlink -f /proc/$p/exe 2>/dev/null)" in */php*) kill "$p" 2>/dev/null;; esac
-done
+[ -f "$DCBAK" ] && restore "$DC" "$DCBAK" && say "restored stock DockerClient.php"
+[ -f "$DLBAK" ] && restore "$DL" "$DLBAK" && say "restored stock docker_load"
+[ -f "$PGBAK" ] && restore "$PG" "$PGBAK" && say "restored stock DockerContainers.page"
+respawn_pusher
 exit 0
 ]]>
 </INLINE>
